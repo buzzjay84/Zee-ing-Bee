@@ -78,7 +78,8 @@ jobs:
           mkdir -p ~/.android
           echo "$ANDROID_DEBUG_KEYSTORE" | base64 -d > ~/.android/debug.keystore
 
-      - name: Build the debug APK
+      # Builds both flavors: phone (the original app) and tv (Android TV, songs from Google Drive).
+      - name: Build the debug APKs
         working-directory: mobile-app/android
         run: |
           chmod +x gradlew
@@ -87,7 +88,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: zee-ing-bee-mobile-debug-apk
-          path: mobile-app/android/app/build/outputs/apk/debug/app-debug.apk
+          path: mobile-app/android/app/build/outputs/apk/phone/debug/app-phone-debug.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zee-ing-bee-tv-debug-apk
+          path: mobile-app/android/app/build/outputs/apk/tv/debug/app-tv-debug.apk
 
       # The desktop installers land on this version's GitHub release (see installers.yml);
       # attach the APK there too, once that release exists, instead of leaving it only as
@@ -100,8 +106,11 @@ jobs:
         run: |
           TAG="v$(node -p "require('./package.json').version")"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            cp mobile-app/android/app/build/outputs/apk/debug/app-debug.apk "Zee-ing-Bee-Mobile-$TAG.apk"
+            cp mobile-app/android/app/build/outputs/apk/phone/debug/app-phone-debug.apk "Zee-ing-Bee-Mobile-$TAG.apk"
+            cp mobile-app/android/app/build/outputs/apk/tv/debug/app-tv-debug.apk "Zee-ing-Bee-TV-$TAG.apk"
+            # Phone first: phone apps from v1.0.10 and older take the release's first .apk as their update.
             gh release upload "$TAG" "Zee-ing-Bee-Mobile-$TAG.apk" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" "Zee-ing-Bee-TV-$TAG.apk" --repo "$GITHUB_REPOSITORY" --clobber
           else
             echo "No release for $TAG yet - the .apk stays as a workflow artifact until one exists."
           fi

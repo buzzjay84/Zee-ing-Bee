@@ -115,7 +115,8 @@ function packNumber(name) {
  */
 async function downloadPack(url, onBytes) {
   const http = window.Capacitor?.isNativePlatform?.() && window.Capacitor.Plugins.CapacitorHttp;
-  if (!http) return download(url, onBytes);
+  // A USB file is served by the app's own WebView server, which native HTTP can't reach.
+  if (!http || url.startsWith(`${location.origin}/`)) return download(url, onBytes);
   const response = await http.request({ url, method: "GET", responseType: "arraybuffer", connectTimeout: 20000, readTimeout: STALL_MS });
   if (response.status !== 200) throw new Error(`Download failed (${response.status})`);
   const blob = await (await fetch(`data:application/octet-stream;base64,${response.data}`)).blob();
@@ -157,9 +158,32 @@ async function download(url, onBytes) {
   }
 }
 
-export function createPackStore(baseUrl = window.ZBPacks.PACKS_URL) {
+/** Direct download link for a file shared "anyone with the link"; confirm=t skips Drive's big-file virus-scan page. */
+export const driveUrl = (id) => `https://drive.usercontent.google.com/download?id=${encodeURIComponent(id)}&export=download&confirm=t`;
+
+/** Where `name` lives in a Drive index ({"manifest.json": "<fileId>", ...}), since Drive files have IDs instead of paths. */
+export function driveFileUrl(index, name) {
+  const id = index?.[name];
+  if (typeof id !== "string" || !/^[\w-]{10,}$/.test(id)) throw new Error(`${name} is missing from the Drive index`);
+  return driveUrl(id);
+}
+
+/** driveIndexId (the TV build's tv.js) swaps the GitHub release for files in a public Google Drive folder. */
+export function createPackStore(baseUrl = window.ZBPacks.PACKS_URL, driveIndexId = window.ZB_TV?.driveIndexId) {
   const dbPromise = openDb();
   let catalog = null;
+  let driveIndex = null;
+
+  let usb = null;
+  let running = false;
+
+  async function fileUrl(name) {
+    if (usb) return `${usb}/${name}`;
+    if (!driveIndexId) return `${baseUrl}/${name}`;
+    // Read once per launch, so a pack added to the Drive folder arrives on the next start.
+    driveIndex ??= JSON.parse(await (await downloadPack(driveUrl(driveIndexId), () => {})).text());
+    return driveFileUrl(driveIndex, name);
+  }
 
   async function getCatalog() {
     // Numbered fresh from the stored packs each launch, so a numbering fix reaches phones that downloaded earlier.
@@ -183,6 +207,12 @@ export function createPackStore(baseUrl = window.ZBPacks.PACKS_URL) {
   let wake = () => {};
   const fromDesktop = (name) => `${desktop.origin}/api/packs/${name}?token=${encodeURIComponent(desktop.token)}`;
 
+  /** A USB drive's songs folder URL (or null once it's gone) comes ahead of the desktop and the internet. */
+  function useUsb(url) {
+    usb = url;
+    wake();
+  }
+
   /** Pairing (or null on unpairing) switches where packs come from, and ends any wait to retry. */
   function useDesktop(pairing) {
     desktop = pairing;
@@ -191,7 +221,7 @@ export function createPackStore(baseUrl = window.ZBPacks.PACKS_URL) {
 
   async function fetchManifest() {
     let text;
-    if (desktop) {
+    if (desktop && !usb) {
       try {
         const list = JSON.parse(await (await download(fromDesktop("manifest.json"), () => {})).text());
         if (Array.isArray(list) && list.length) text = JSON.stringify(list);
@@ -199,7 +229,7 @@ export function createPackStore(baseUrl = window.ZBPacks.PACKS_URL) {
         console.warn("Desktop pack list unavailable, using the internet:", error.message);
       }
     }
-    text ??= await (await downloadPack(`${baseUrl}/manifest.json`, () => {})).text();
+    text ??= await (await downloadPack(await fileUrl("manifest.json"), () => {})).text();
     const manifest = JSON.parse(text);
     if (!Array.isArray(manifest) || manifest.some((e) => !/^[\w.-]+\.zip$/.test(e.name ?? "") || !Number.isInteger(e.size) || !/^[a-f0-9]{64}$/.test(e.sha256 ?? ""))) {
       throw new Error("The song pack list is invalid");
@@ -229,8 +259,8 @@ export function createPackStore(baseUrl = window.ZBPacks.PACKS_URL) {
       const onBytes = (got) => report(done + Math.min(got, entry.size));
       const verified = async (blob) => blob.size === entry.size && (await sha256(blob)) === entry.sha256 ? blob : null;
       let blob = null;
-      if (desktop) blob = await download(fromDesktop(entry.name), onBytes).then(verified).catch(() => null);
-      blob ??= await verified(await downloadPack(`${baseUrl}/${entry.name}`, onBytes));
+      if (desktop && !usb) blob = await download(fromDesktop(entry.name), onBytes).then(verified).catch(() => null);
+      blob ??= await verified(await downloadPack(await fileUrl(entry.name), onBytes));
       if (!blob) throw new Error(`${entry.name} failed verification`);
       await idbSet(db, "packs", entry.name, blob);
       stored[entry.name] = { sha256: entry.sha256, entries: readZipEntries(new Uint8Array(await blob.arrayBuffer())) };
@@ -251,7 +281,7 @@ export function createPackStore(baseUrl = window.ZBPacks.PACKS_URL) {
     const db = await dbPromise;
     let list;
     try {
-      list = JSON.parse(await (await downloadPack(`${baseUrl}/backgrounds.json`, () => {})).text());
+      list = JSON.parse(await (await downloadPack(await fileUrl("backgrounds.json"), () => {})).text());
     } catch {
       return;
     }
@@ -262,7 +292,7 @@ export function createPackStore(baseUrl = window.ZBPacks.PACKS_URL) {
       if (((await idbGet(db, "meta", "backgrounds")) ?? []).includes(entry.name)) continue;
       // A failed video is skipped until the next launch, so it never loops on mobile data.
       try {
-        const blob = await downloadPack(`${baseUrl}/${entry.name}`, () => {});
+        const blob = await downloadPack(await fileUrl(entry.name), () => {});
         if ((await sha256(blob)) !== entry.sha256) throw new Error("failed verification");
         await addBackground(db, entry.name, blob);
       } catch (error) {
@@ -303,19 +333,26 @@ export function createPackStore(baseUrl = window.ZBPacks.PACKS_URL) {
 
   /** Keeps trying until everything is here; onProgress gets {phase: "retrying"} between attempts. */
   async function syncForever(onProgress, onSongs) {
+    // Called again when a USB drive turns up after an earlier sync finished; one loop at a time.
+    if (running) return wake();
+    running = true;
     navigator.storage?.persist?.().catch(() => {});
-    for (;;) {
-      try {
-        await syncOnce(onProgress, onSongs);
-        await syncBackgrounds();
-        return onProgress({ phase: "done", percent: 100 });
-      } catch (error) {
-        console.warn("Song pack download failed:", error.message);
-        onProgress({ phase: "retrying" });
-        await new Promise((resolve) => { wake = resolve; setTimeout(resolve, RETRY_MS); });
+    try {
+      for (;;) {
+        try {
+          await syncOnce(onProgress, onSongs);
+          await syncBackgrounds();
+          return onProgress({ phase: "done", percent: 100 });
+        } catch (error) {
+          console.warn("Song pack download failed:", error.message);
+          onProgress({ phase: "retrying" });
+          await new Promise((resolve) => { wake = resolve; setTimeout(resolve, RETRY_MS); });
+        }
       }
+    } finally {
+      running = false;
     }
   }
 
-  return { getCatalog, getSongBytes, getSoundBank, getBackgrounds, syncBackgroundsFrom, syncForever, useDesktop };
+  return { getCatalog, getSongBytes, getSoundBank, getBackgrounds, syncBackgroundsFrom, syncForever, useDesktop, useUsb };
 }

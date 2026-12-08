@@ -7,13 +7,22 @@ android {
         applicationId "com.zeengingbee.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 110
-        versionName "1.0.10"
+        versionCode 111
+        versionName "1.0.11"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    // phone: the original app. tv: the same app for Android TV, installed alongside it, with songs from Google Drive (src/tv/).
+    flavorDimensions = ["device"]
+    productFlavors {
+        phone { dimension "device" }
+        tv {
+            dimension "device"
+            applicationIdSuffix ".tv"
         }
     }
     buildTypes {

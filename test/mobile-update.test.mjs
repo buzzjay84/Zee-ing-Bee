@@ -16,3 +16,10 @@ test("offers the APK only when the release is newer and has one attached", async
   assert.equal(await findUpdate("1.0.7", release("v1.0.7", [apk])), null);
   assert.equal(await findUpdate("1.0.6", release("v1.0.7", [])), null, "APK not attached yet");
 });
+
+test("the phone and TV apps each take only their own APK from the release", async () => {
+  const tvApk = { name: "Zee-ing-Bee-TV-v1.0.7.apk", browser_download_url: "https://example.test/tv.apk" };
+  assert.equal((await findUpdate("1.0.6", release("v1.0.7", [tvApk, apk]), false)).url, apk.browser_download_url);
+  assert.equal((await findUpdate("1.0.6", release("v1.0.7", [apk, tvApk]), true)).url, tvApk.browser_download_url);
+  assert.equal(await findUpdate("1.0.6", release("v1.0.7", [apk]), true), null, "TV APK not attached yet");
+});

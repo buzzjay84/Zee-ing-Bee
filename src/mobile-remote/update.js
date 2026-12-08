@@ -10,9 +10,10 @@ export function isNewer(latest, current) {
 }
 
 /** Resolves to { version, url } when a newer APK is out, otherwise null. */
-export async function findUpdate(currentVersion, fetchFn = fetch) {
+export async function findUpdate(currentVersion, fetchFn = fetch, tv = Boolean(globalThis.ZB_TV)) {
   const release = await (await fetchFn(RELEASES_URL)).json();
   const version = release.tag_name?.replace(/^v/, "");
-  const apk = release.assets?.find((asset) => asset.name.endsWith(".apk"));
+  // The release carries a phone APK and a TV APK (-TV- in its name); each app takes only its own.
+  const apk = release.assets?.find((asset) => asset.name.endsWith(".apk") && asset.name.includes("-TV-") === tv);
   return version && apk && isNewer(version, currentVersion) ? { version, url: apk.browser_download_url } : null;
 }

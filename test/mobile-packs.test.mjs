@@ -62,3 +62,10 @@ test("numbers songs like a fresh desktop library: pack order, then sorted paths"
     ],
   );
 });
+
+test("Drive index maps a pack name to its direct download link", async () => {
+  const { driveFileUrl } = await import("../src/mobile-remote/packs.js");
+  assert.equal(driveFileUrl({ "a.zip": "1AbC_def-GHIjkl" }, "a.zip"), "https://drive.usercontent.google.com/download?id=1AbC_def-GHIjkl&export=download&confirm=t");
+  assert.throws(() => driveFileUrl({ "a.zip": "1AbC_def-GHIjkl" }, "b.zip"), /missing from the Drive index/);
+  assert.throws(() => driveFileUrl({ "a.zip": "../evil?x" }, "a.zip"), /missing/);
+});

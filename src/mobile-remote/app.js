@@ -672,13 +672,31 @@ function renderPackProgress({ phase, percent }) {
   el.textContent = phase === "soundbank" ? `Downloading sound bank… ${percent}%` : phase === "retrying" ? "Song download paused · Retrying…" : `Downloading songs… ${percent}%`;
 }
 
+const startPackSync = () => packs.syncForever(renderPackProgress, async () => {
+  if (state.mode !== "standalone") return;
+  state.songs = await standaloneCatalog();
+  renderChips();
+  renderSongs();
+});
+
+// TV only: songs on a plugged-in USB drive win over Google Drive, and are copied in so the stick can come out.
+let askedUsbAccess = false;
+async function detectUsb() {
+  const usb = window.Capacitor?.Plugins?.UsbSongs;
+  if (!window.ZB_TV || !usb) return;
+  const { path, locked } = await usb.find();
+  if (locked && !askedUsbAccess) {
+    askedUsbAccess = true; // once per launch, so a refusal doesn't keep reopening Settings
+    return usb.requestAccess().catch((error) => console.warn("USB access unavailable:", error.message));
+  }
+  packs.useUsb(path ? window.Capacitor.convertFileSrc(path) : null);
+  if (path) startPackSync();
+}
+
 if (NATIVE) {
-  packs.syncForever(renderPackProgress, async () => {
-    if (state.mode !== "standalone") return;
-    state.songs = await standaloneCatalog();
-    renderChips();
-    renderSongs();
-  });
+  detectUsb().catch(() => {}).finally(startPackSync);
+  // Fires on plug, unplug, and the app coming back from the file-access screen.
+  window.Capacitor?.Plugins?.UsbSongs?.addListener("change", () => detectUsb().catch(() => {}));
 }
 
 async function enterStandaloneMode() {
