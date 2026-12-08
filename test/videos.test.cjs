@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { rankVideos, preferHD, parseSearch, createOnlineSearch } = require("../src/main/online-videos");
+const { rankVideos, preferHD, parseSearch, createOnlineSearch, looksConcert } = require("../src/main/online-videos");
 
 test("music video selection excludes other artists and karaoke covers", () => {
   const song = { title: "Hawak Kamay", artist: "Yeng Constantino" };
@@ -17,7 +17,7 @@ test("music video selection excludes other artists and karaoke covers", () => {
 test("official music videos take priority over newer live performances", () => {
   const song = { title: "Song", artist: "Artist" };
   const items = [
-    { id: "abcdefghijk", title: "Artist Song Live Concert", channel: "Artist", published: "1d ago", duration: 200 },
+    { id: "abcdefghijk", title: "Artist Song Live Session", channel: "Artist", published: "1d ago", duration: 200 },
     { id: "bcdefghijkl", title: "Artist Song Official Music Video", channel: "Artist", published: "3y ago", duration: 200 },
     { id: "cdefghijklm", title: "Artist Song Official Music Video", channel: "Artist", published: "1y ago", duration: 200 },
   ];
@@ -27,7 +27,7 @@ test("official music videos take priority over newer live performances", () => {
 test("live candidates remain available after all music video candidates fail", () => {
   const song = { title: "Song", artist: "Artist" };
   const musicVideos = Array.from({ length: 6 }, (_, index) => ({ id: `abcdefghij${index}`, title: "Artist Song Official Music Video", channel: "Artist", published: `${index + 1}y ago`, duration: 200 }));
-  const live = { id: "artistlive1", title: "Artist Song Live Concert", channel: "Artist", published: "1d ago", duration: 200 };
+  const live = { id: "artistlive1", title: "Artist Song Live Session", channel: "Artist", published: "1d ago", duration: 200 };
   const result = rankVideos([...musicVideos, live], song);
   assert.deepEqual(result.map((item) => item.kind), ["music-video", "music-video", "music-video", "live"]);
   assert.equal(result.at(-1).id, live.id);
@@ -82,4 +82,52 @@ test("1080p wins, and an old music video gives way to a 1080p live one", () => {
   assert.deepEqual(ids(preferHD([newMv, oldMv, live])), ["newmv", "live", "oldmv"]);
   assert.deepEqual(ids(preferHD([newMv, live], { liveFirst: true })), ["live", "newmv"]);
   assert.deepEqual(ids(preferHD([sdMv, sdLive])), ["sdmv", "sdlive"], "no 1080p: the usual order");
+});
+
+test("concerts are never picked, but studio live sessions are", () => {
+  const song = { title: "Thunder", artist: "Boys Like Girls" };
+  const items = [
+    { id: "abcdefghijk", title: "BOYS LIKE GIRLS - THUNDER (LIVE FROM THE MGM MUSIC HALL AT FENWAY PARK)", channel: "Boys Like Girls", duration: 240 },
+    { id: "bcdefghijkl", title: "Boys Like Girls - Thunder (Live Concert)", channel: "Boys Like Girls", duration: 240 },
+    { id: "cdefghijklm", title: "Boys Like Girls - Thunder | Live Session", channel: "Boys Like Girls", duration: 240 },
+  ];
+  assert.deepEqual(rankVideos(items, song).map((v) => v.id), ["cdefghijklm"]);
+  assert.ok(looksConcert("I Don't Love You (Live in Mexico City)"));
+  assert.ok(!looksConcert("Yeng Live: NEW GEN | Jeepney Love Story | Yeng Constantino"));
+});
+
+test("Tower Sessions are picked first among live videos; venue gigs and arena shows are left out", () => {
+  const song = { title: "Sa Ngalan Ng Pag-ibig", artist: "December Avenue" };
+  const items = [
+    { id: "abcdefghijk", title: "13. Sa Ngalan Ng Pag-ibig by December Avenue (LIVE AT SOCIAL HOUSE)", channel: "December Avenue", published: "1 month ago", duration: 240 },
+    { id: "bcdefghijkl", title: "Sa Dulo Ng Walang Hanggan / Sa Ngalan Ng Pag-ibig (Live At The SM Mall Of Asia Arena)", channel: "December Avenue", published: "2 months ago", duration: 240 },
+    { id: "cdefghijklm", title: "Sa Ngalan Ng Pag-Ibig (Tower Sessions Live)", channel: "December Avenue", published: "5 years ago", duration: 240 },
+    { id: "defghijklmn", title: "December Avenue - Sa Ngalan Ng Pag-ibig | Live Session", channel: "December Avenue", published: "1 week ago", duration: 240 },
+  ];
+  assert.deepEqual(rankVideos(items, song).map((v) => v.id), ["cdefghijklm", "defghijklmn"]);
+});
+
+test("a duet's video on either artist's channel counts", () => {
+  const song = { title: "Ahon", artist: "December Avenue & Morissette" };
+  const items = [
+    { id: "abcdefghijk", title: "Ahon (Tower Sessions Live)", channel: "December Avenue", duration: 240 },
+    { id: "bcdefghijkl", title: "Ahon (Tower Sessions Live)", channel: "Random Uploads", duration: 240 },
+  ];
+  assert.deepEqual(rankVideos(items, song).map((v) => v.id), ["abcdefghijk"]);
+});
+
+test("Tower Sessions videos on the TOWERofDOOM channel are picked", () => {
+  const items = (title) => [{ id: "abcdefghijk", title, channel: "TOWERofDOOM", published: "3 weeks ago", duration: 271 }];
+  assert.deepEqual(rankVideos(items("December Avenue feat. Morissette - Ahon | Tower Sessions"), { title: "Ahon", artist: "December Avenue & Morissette" }).map((v) => v.kind), ["live"]);
+  assert.deepEqual(rankVideos(items("December Avenue feat. Clara Benin - Fallin' | Tower Sessions"), { title: "Fallin'", artist: "December Avenue" }).map((v) => v.kind), ["live"]);
+});
+
+test("a Tower Sessions take leads for every artist, even when its sharpness isn't known yet", () => {
+  const mv = { id: "mv", kind: "music-video", title: "Artist - Song (Official Music Video)", published: "3 years ago", height: 1080 };
+  const tower = { id: "tower", kind: "live", title: "Artist - Song | Tower Sessions", published: "2 years ago" };
+  const session = { id: "session", kind: "live", title: "Song Live Acoustic Session", published: "1 year ago", height: 1080 };
+  const ids = (items) => items.map((item) => item.id);
+  assert.deepEqual(ids(preferHD([mv, session, tower])), ["tower", "mv", "session"]);
+  assert.deepEqual(ids(preferHD([mv, session])), ["mv", "session"]);
+  assert.deepEqual(ids(preferHD([mv, session], { liveFirst: true })), ["session", "mv"]);
 });

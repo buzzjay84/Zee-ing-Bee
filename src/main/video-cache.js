@@ -57,7 +57,7 @@ function probeHeight(file, ffmpeg) {
   try {
     execFileSync(ffmpeg, ["-hide_banner", "-i", file], { stdio: ["ignore", "ignore", "pipe"], timeout: 15000 });
   } catch (error) {
-    const heights = [...String(error.stderr ?? "").matchAll(/Video:.*?\d+x(\d+)/g)].map((m) => Number(m[1]));
+    const heights = [...String(error.stderr ?? "").matchAll(/Video:.*?\b[1-9]\d{1,4}x(\d{2,5})\b/g)].map((m) => Number(m[1]));
     if (heights.length) return Math.max(...heights);
   }
   return null;
@@ -173,6 +173,18 @@ function createVideoCache(root, options = {}) {
   const manifestFile = path.join(root, "index.json");
   let manifest = {};
   try { manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8")); } catch {}
+  // A download that finished while its old copy was playing waits beside it; nothing has the file open at startup.
+  const savedIds = new Set(Object.values(manifest).map((entry) => entry.id));
+  try {
+    for (const name of fs.readdirSync(root)) {
+      const id = name.match(/^([\w-]{11})\.(?:audio\.)?download\.mp4$/)?.[1];
+      const file = path.join(root, name);
+      if (id && savedIds.has(id) && validVideo(file) && (!options.withAudio || hasAudioTrack(file))) {
+        // Fresh mtime, so the no-vocals copy made from the old file counts as stale and is remade.
+        try { fs.renameSync(file, path.join(root, `${id}.mp4`)); fs.utimesSync(path.join(root, `${id}.mp4`), new Date(), new Date()); } catch {}
+      }
+    }
+  } catch {}
   let downloader;
   let tail = Promise.resolve();
   const pending = new Map();
@@ -198,6 +210,7 @@ function createVideoCache(root, options = {}) {
     if (pending.has(requestKey)) return pending.get(requestKey);
     onStatus("queued");
     const task = tail.catch(() => {}).then(async () => {
+      let swapLater = null;
       fs.mkdirSync(root, { recursive: true });
       const finalFile = path.join(root, `${candidate.id}.mp4`);
       if (!validVideo(finalFile) || options.withAudio && !hasAudioTrack(finalFile) || !fullQuality(candidate.id)) {
@@ -217,9 +230,13 @@ function createVideoCache(root, options = {}) {
         await (options.downloadVideo ?? downloadVideo)(tool, candidate.id, tempFile, { withAudio: Boolean(options.withAudio) });
         if (!validVideo(tempFile)) throw new Error("The downloaded video is incomplete");
         if (options.withAudio && !hasAudioTrack(tempFile)) throw new Error("The video has no audio track. Try another version.");
-        fs.renameSync(tempFile, finalFile);
+        try { fs.renameSync(tempFile, finalFile); } catch (error) {
+          // Windows won't replace a video that is playing or being read; the finished download is swapped in at the next start.
+          if (!["EPERM", "EBUSY", "EACCES"].includes(error.code)) throw error;
+          swapLater = tempFile;
+        }
       }
-      const height = (options.probeHeight ?? probeHeight)(finalFile, bundledFfmpeg());
+      const height = (options.probeHeight ?? probeHeight)(swapLater ?? finalFile, bundledFfmpeg());
       manifest[key] = {
         id: candidate.id, title: candidate.title, songTitle: song.title, artist: song.artist, policy,
         quality: height ?? VIDEO_QUALITY, qualityCapped: height != null && height < VIDEO_QUALITY,
@@ -251,11 +268,12 @@ function createVideoCache(root, options = {}) {
 // Shared with main.js: whether a saved entry is done upgrading (hit the target, or capped below it).
 const atTargetQuality = (entry) => entry?.quality === VIDEO_QUALITY || Boolean(entry?.qualityCapped);
 
-const noVocalsFile = (file) => file.replace(/\.mp4$/i, ".novocals.mp4");
+// The number marks the filter version (3: steep bass, same-polarity channels); older copies are remade at startup.
+const noVocalsFile = (file) => file.replace(/\.mp4$/i, ".novocals3.mp4");
 // Lead vocals sit in the centre of a stereo mix: left minus right cancels them, and the
 // low end is added back from the original so the bass and kick survive the cancel.
 // shortcut: centre-cancel leaves reverb and backing vocals faintly audible; an AI stem separator would be cleaner.
-const NO_VOCALS_FILTER = "[0:a]asplit[a][b];[a]pan=stereo|c0=c0-c1|c1=c1-c0[side];[b]lowpass=f=150[low];[side][low]amix=inputs=2:normalize=0[out]";
+const NO_VOCALS_FILTER = "[0:a]asplit[a][b];[a]pan=stereo|c0=c0-c1|c1=c0-c1[side];[b]lowpass=f=120,lowpass=f=120,lowpass=f=120,lowpass=f=120[low];[side][low]amix=inputs=2:normalize=0[out]";
 
 /** The no-vocals copy's path if it exists and is newer than its source (a re-download in HD makes it stale), else null. */
 function noVocalsReady(file) {
@@ -267,6 +285,7 @@ function noVocalsReady(file) {
 function makeNoVocals(file, ffmpeg = bundledFfmpeg()) {
   const target = noVocalsFile(file);
   if (noVocalsReady(file)) return Promise.resolve(target);
+  for (const old of [".novocals.mp4", ".novocals2.mp4"]) fs.rmSync(file.replace(/\.mp4$/i, old), { force: true }); // older-filter copies this one replaces
   if (!ffmpeg) return Promise.reject(new Error("ffmpeg is unavailable"));
   const temp = target.replace(/\.mp4$/i, ".part.mp4");
   return new Promise((resolve, reject) => {

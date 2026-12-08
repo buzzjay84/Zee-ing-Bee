@@ -106,6 +106,10 @@ export class Player {
     return this.seq?.duration ?? 0;
   }
 
+  seek(seconds) {
+    if (this.song) this.seq.currentTime = Math.max(0, Math.min(seconds, this.duration));
+  }
+
   setKey(semitones) {
     this.key = Math.max(-6, Math.min(6, semitones));
     this.applyChannels();

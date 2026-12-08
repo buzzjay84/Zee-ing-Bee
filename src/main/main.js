@@ -6,7 +6,11 @@ const library = require("./library");
 const { prepareBundledSongs } = require("./bundled-songs");
 const { buildSongbookHtml } = require("./songbook");
 const { indexVideos, matchVideo } = require("./videos");
-const { createOnlineSearch, preferHD, looksWatermarked } = require("./online-videos");
+const { createOnlineSearch, preferHD, looksWatermarked, looksConcert } = require("./online-videos");
+// Saved under older rules: TV-show logos or a concert. Such a save is ignored and the song searches again.
+const unusableSave = (title) => looksWatermarked(title) || looksConcert(title);
+// "Prefer live sessions" in Settings, or the Live video button for this one song.
+const liveFirstFor = (song) => Boolean(lib.settings.liveFirst || lib.settings.liveSongs?.includes(song.path));
 const { atTargetQuality, createVideoCache, cancelVideoDownloads, ensureDownloader, probeOnlineHeight, makeNoVocals, noVocalsReady } = require("./video-cache");
 const { validateQuery, searchKaraoke } = require("./karaoke");
 const { mediaResponse } = require("./media-response");
@@ -156,6 +160,8 @@ async function loadLibrary() {
   const exportsRoot = app.isPackaged ? path.join(app.getPath("documents"), "Zee-ing Bee", "assets", "downloads") : path.join(appRoot, "src", "assets", "downloads");
   assetExporter = createAssetExporter(exportsRoot);
   savedVideos = createVideoCache(path.join(app.getPath("userData"), "music-videos"), { withAudio: true, onSaved: (entry, song) => { if (entry.hasAudio) queueNoVocals(entry.path); return assetExporter.exportFile(entry, song, "music-videos"); } });
+  // Videos saved before vocal removal existed (or under an older filter) get their copy now, one at a time, so every song is ready on its first sing.
+  for (const entry of savedVideos.list()) if (entry.hasAudio && !unusableSave(entry.title)) queueNoVocals(entry.path);
   karaokeVideos = createVideoCache(path.join(app.getPath("userData"), "karaoke-videos"), { withAudio: true, policy: "karaoke-v1", onSaved: (entry, song) => assetExporter.exportFile(entry, song, "karaoke-videos") });
   // The bundled folder can move between installs, so match it by flag, not path.
   lib.folders = [...lib.folders.filter((f) => !f.builtIn), ...await songPackFolders()];
@@ -414,20 +420,28 @@ function registerIpc() {
     const song = lib.songs.find((s) => s.path === songPath);
     if (!song) return [];
     const saved = savedVideos.get(song);
-    const cached = saved?.hasAudio && atTargetQuality(saved) && !looksWatermarked(saved.title) ? saved : null;
+    const cached = saved?.hasAudio && atTargetQuality(saved) && !unusableSave(saved.title) ? saved : null;
     const notify = (state) => { if (!win.isDestroyed()) win.webContents.send("video:status", { songPath, state }); };
     notify(cached ? "saved-searching" : "searching");
-    // 1080p first; "Prefer live performances" in Settings puts live ahead of music videos.
-    const items = preferHD(await searchOnlineVideos(song, { refresh: true }), { liveFirst: Boolean(lib.settings.liveFirst) });
+    // 1080p first; "Prefer live performances" in Settings puts live sessions ahead of music videos.
+    const items = preferHD(await searchOnlineVideos(song, { refresh: true }), { liveFirst: liveFirstFor(song) });
     notify(cached && (!items.length || items[0].id === cached.id) ? "saved" : items.length ? "loading" : "background");
     return items;
   });
   // A karaoke song with a saved no-vocals music video plays that instead of the MIDI band.
-  ipcMain.handle("video:noVocals", (event, songPath) => {
+  ipcMain.handle("video:noVocals", async (event, songPath) => {
     if (event.sender !== win.webContents) return null;
     const song = lib.songs.find((s) => s.path === songPath && s.mediaKind !== "video");
     const saved = song && savedVideos.get(song);
-    if (!saved?.hasAudio || looksWatermarked(saved.title)) return null;
+    if (!saved?.hasAudio || unusableSave(saved.title)) return null;
+    // When a better video is now first choice (a Tower Sessions take, or live for a live song), sing over the MIDI band
+    // while that one streams and saves; its own no-vocals copy takes over afterwards. The search is usually cached;
+    // a slow one doesn't hold up the song.
+    const best = await Promise.race([
+      searchOnlineVideos(song).then((items) => preferHD(items, { liveFirst: liveFirstFor(song) })[0]).catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]);
+    if (best && best.id !== saved.id) return null;
     const file = noVocalsReady(saved.path);
     if (file) return videoUrl(file);
     queueNoVocals(saved.path); // Saved before this feature, or just upgraded to HD: ready from the song's next play.
@@ -442,7 +456,7 @@ function registerIpc() {
     if (song.mediaKind === "video") return { matched: true, karaoke: true, url: videoUrl(song.path) };
     // A video saved under the older rules from a TV or radio show carries its logo; skip it.
     const saved = savedVideos.get(song);
-    const cached = saved && !looksWatermarked(saved.title) ? saved : null;
+    const cached = saved && !unusableSave(saved.title) ? saved : null;
     const match = cached ?? matchVideo(musicVideos, song);
     const backgrounds = backgroundFiles();
     const random = backgrounds.length ? backgrounds[Math.floor(Math.random() * backgrounds.length)] : null;
@@ -607,7 +621,8 @@ function runSmokeTest() {
           await new Promise((r) => setTimeout(r, 800));
           return { songs: zb.state.songs.length };
         }
-        let song = zb.state.songs.find((s) => s.title === ${JSON.stringify(process.env.ZB_SMOKE_SONG ?? "Twinkle Toes")}) ?? zb.state.songs[0];
+        const wanted = ${JSON.stringify(process.env.ZB_SMOKE_SONG ?? "Twinkle Toes")}; // a title or a song number
+        let song = zb.state.songs.find((s) => s.title === wanted || String(s.number) === wanted) ?? zb.state.songs[0];
         let importedChecks;
         if (${Boolean(process.env.ZB_SMOKE_KARAOKE)}) {
           const query = ${JSON.stringify(process.env.ZB_SMOKE_KARAOKE ?? "Ordinary|Alex Warren")}.split("|");

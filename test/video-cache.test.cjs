@@ -187,3 +187,15 @@ test("makeNoVocals cancels a centred voice and keeps the picture", async () => {
   assert.equal(noVocalsReady(file), null);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("a download that finished while its old copy was playing is swapped in at the next start", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "zb-video-swap-"));
+  fs.writeFileSync(path.join(root, "index.json"), JSON.stringify({ key: { id: candidate.id, title: "Official Music Video" } }));
+  fs.writeFileSync(path.join(root, `${candidate.id}.mp4`), "old copy");
+  sampleMp4(path.join(root, `${candidate.id}.audio.download.mp4`));
+  sampleMp4(path.join(root, "zzzzzzzzzzz.audio.download.mp4")); // not a saved video: left alone
+  createVideoCache(root, { withAudio: true });
+  assert.ok(validVideo(path.join(root, `${candidate.id}.mp4`)));
+  assert.ok(!fs.existsSync(path.join(root, `${candidate.id}.audio.download.mp4`)));
+  assert.ok(fs.existsSync(path.join(root, "zzzzzzzzzzz.audio.download.mp4")));
+});

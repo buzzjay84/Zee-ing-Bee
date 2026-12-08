@@ -2,7 +2,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const clean = (text) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-const SELECTION_POLICY = "music-video-then-live-v6";
+const SELECTION_POLICY = "music-video-then-live-v7";
+// Concerts (stage, crowd, venue sound) never play behind the lyrics; studio live sessions still do.
+const CONCERT = /\b(concert|tour|arena|stadium|festival|music hall|coliseum|fancam|live in|live from|live at)\b/i;
+// Studio sessions (Tower Sessions and the like) are never concerts, whatever else the title says.
+const SESSION = /\bsessions?\b/i;
+const TOWER = /\btower sessions?\b/i;
 // TV and radio uploads (ASAP, Wish 107.5, MYX, GMA...) carry the station's logo burned into the
 // picture, so only the artist's own channel and record labels count as sources.
 const WATERMARKED = /\b(asap|wish 10\d|wishclusive|wish bus|wish usa|myx|all out sundays|showtime|gma|tv patrol|rappler|billboard)\b/;
@@ -18,6 +23,11 @@ function looksWatermarked(videoTitle) {
   return WATERMARKED.test(clean(videoTitle ?? ""));
 }
 
+/** A concert recording, including ones saved under older rules that allowed them. */
+function looksConcert(videoTitle) {
+  return CONCERT.test(videoTitle ?? "") && !SESSION.test(videoTitle ?? "");
+}
+
 function titleStandsAlone(videoTitle, title) {
   const plain = videoTitle.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
   const words = clean(title).split(" ");
@@ -28,20 +38,25 @@ function titleStandsAlone(videoTitle, title) {
 }
 
 /**
- * 1080p first. Among those, a recent music video leads (or live, with liveFirst) and a music
- * video older than five years gives way to newer and live ones. With no 1080p at all, the order stays.
+ * Tower Sessions first, then (with liveFirst) live sessions, then 1080p first. Among those, a recent
+ * music video leads and one older than five years gives way to newer and live ones.
  */
 function preferHD(items, { liveFirst = false } = {}) {
   const hd = (item) => item.height >= HD;
   const live = (item) => item.kind === "live";
   const ordered = liveFirst ? [...items.filter(live), ...items.filter((item) => !live(item))] : items;
-  if (!ordered.some(hd)) return ordered;
+  const anyHD = ordered.some(hd);
   const tier = (item) => {
+    if (!anyHD) return 0; // no 1080p at all: the order stays
     if (!hd(item)) return 3;
     if (!live(item) && ageInDays(item.published) > OLD_MUSIC_VIDEO_DAYS) return 2;
     return live(item) === liveFirst ? 0 : 1;
   };
-  return ordered.map((item, index) => ({ item, index })).sort((a, b) => tier(a.item) - tier(b.item) || a.index - b.index).map(({ item }) => item);
+  const byQuality = ordered.map((item, index) => ({ item, index })).sort((a, b) => tier(a.item) - tier(b.item) || a.index - b.index).map(({ item }) => item);
+  // Then the singer's wishes beat sharpness: a Tower Sessions take for any artist first, and live first when asked.
+  // (A new video's height is often still unknown, which would otherwise sink it below a known-1080p one.)
+  const front = (list, pred) => [...list.filter(pred), ...list.filter((item) => !pred(item))];
+  return front(liveFirst ? front(byQuality, live) : byQuality, (item) => TOWER.test(item.title ?? ""));
 }
 function ageInDays(text = "") {
   const match = text.match(/(\d+)\s*(seconds?|minutes?|hours?|days?|weeks?|months?|years?|mo|[smhdwy])\b/i);
@@ -52,22 +67,24 @@ function ageInDays(text = "") {
 function rankVideos(items, song) {
   const title = clean(song.title);
   const artist = clean(song.artist);
+  // "December Avenue & Morissette": a video naming either artist counts, since duets often sit on one artist's channel.
+  const artists = (song.artist ?? "").split(/\s*(?:,|&|\+|\/|\band\b|\bfeat\.?|\bft\.?|\bx\b|\bwith\b)\s*/i).map(clean).filter(Boolean);
   const ranked = items.filter((item) => {
     const text = clean(`${item.title} ${item.channel}`);
     const channel = clean(item.channel);
-    const artistChannel = artist && channel.replace(/\s*(official|vevo|tv)$/, "").replace(/ /g, "") === artist.replace(/ /g, "");
-    const labelChannel = /\b(sony music|star music|universal records|warner music|viva records|polyeast records|the first take|tower sessions)\b/.test(channel);
+    const artistChannel = artists.some((name) => channel.replace(/\s*(official|vevo|tv)$/, "").replace(/ /g, "") === name.replace(/ /g, ""));
+    const labelChannel = /\b(sony music|star music|universal records|warner music|viva records|polyeast records|the first take|tower sessions|towerofdoom)\b/.test(channel);
     const trusted = artistChannel || labelChannel;
     const live = /\b(live|performance|performs|sessions?|wishclusive|wish bus|wish 107|asap|concert|reunion)\b/i.test(item.title);
     const musicVideo = !live && /\bofficial\s+(?:(?:music|hd|4k)\s+)*(?:video|mv)\b|\bmusic video\b/i.test(item.title);
     return /^[\w-]{11}$/.test(item.id) && title && titleStandsAlone(item.title, song.title) && !WATERMARKED.test(text) && !/\bwish\b/.test(channel)
-      && (!artist || artist.split(" ").filter((word) => word.length > 1).every((word) => text.includes(word)))
-      && trusted && (musicVideo || live) && (item.duration == null || item.duration >= 90)
+      && (!artist || artists.some((name) => name.split(" ").filter((word) => word.length > 1).every((word) => text.includes(word))))
+      && trusted && (musicVideo || live) && !looksConcert(item.title) && (item.duration == null || item.duration >= 90)
       && !/\b(karaoke|reaction|tutorial|cover|lyric|lyrics|audio only|watermark|reupload|fancam|fan cam|unofficial|360p|240p|shorts)\b/.test(clean(item.title));
   }).map((item) => ({ ...item, kind: /\b(live|performance|performs|sessions?|wishclusive|wish bus|wish 107|asap|concert|reunion)\b/i.test(item.title) ? "live" : "music-video" }))
     .sort((a, b) => ageInDays(a.published) - ageInDays(b.published));
   // Keep candidates from both tiers: several blocked MVs must not crowd out live.
-  return [...ranked.filter((item) => item.kind === "music-video").slice(0, 3), ...ranked.filter((item) => item.kind === "live").slice(0, 3)];
+  return [...ranked.filter((item) => item.kind === "music-video").slice(0, 3), ...ranked.filter((item) => item.kind === "live").sort((a, b) => TOWER.test(b.title) - TOWER.test(a.title)).slice(0, 3)];
 }
 
 function parseSearch(html) {
@@ -146,4 +163,4 @@ function createOnlineSearch(cacheFile, { probeHeight = null } = {}) {
   };
 }
 
-module.exports = { createOnlineSearch, rankVideos, preferHD, looksWatermarked, parseSearch, SELECTION_POLICY };
+module.exports = { createOnlineSearch, rankVideos, preferHD, looksWatermarked, looksConcert, parseSearch, SELECTION_POLICY };

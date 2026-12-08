@@ -111,7 +111,10 @@
         <div id="now-title" class="now-title"></div>
         <div id="next-up" class="muted small"></div>
         <div id="video-save-status" class="muted small"></div>
-        <div class="progress"><div id="progress-fill"></div></div>
+        <div class="progress-row">
+          <div class="progress" id="seek-bar" role="slider" tabindex="0" aria-label="Song position" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" title="Click or drag to jump to any part of the song (← → move 5 seconds)"><div id="progress-fill"></div></div>
+          <span id="progress-time" class="muted small">0:00 / 0:00</span>
+        </div>
       </div>
       <div class="controls">
         <div class="stepper" title="Key">
@@ -124,7 +127,13 @@
           <span id="tempo-value">100%</span>
           <button id="tempo-up" aria-label="Faster">＋</button>
         </div>
+        <div class="stepper" id="lyric-sync" title="Line the lyrics up with the music video" hidden>
+          <button id="sync-earlier" aria-label="Lyrics sooner" title="Lyrics sooner (0.25 s)">‹</button>
+          <button id="sync-now" title="Press the moment a line starts being sung. Press again on any line that drifts; the lyrics stretch to fit every point. Right-click to clear.">Sync</button>
+          <button id="sync-later" aria-label="Lyrics later" title="Lyrics later (0.25 s)">›</button>
+        </div>
         <button id="btn-guide" class="toggle on" aria-pressed="true" title="Play the vocal melody to help you follow the tune">Guide: On</button>
+        <button id="btn-live-video" class="toggle" aria-pressed="false" title="Use a live session (like Tower Sessions) behind this song's lyrics instead of the music video. Remembered for this song.">Live video</button>
         <button id="btn-listen-instead" title="Stop singing and listen to the original music video (available once it has saved)">Listen instead</button>
         <button id="btn-mixer" title="Sound mixer">Mixer</button>
         <button id="btn-pause" title="Pause (Space)">❚❚</button>
@@ -231,8 +240,8 @@
           <h3>TV</h3>
           <p class="muted small">Opens the lyrics in their own window. Drag it to the TV and make it full screen.</p>
           <button type="button" id="set-open-display">Open display</button>
-          <label class="row"><input type="checkbox" id="set-live-first"> Prefer live performances (concerts and live sessions) over music videos behind the lyrics</label>
-          <p class="muted small">Takes effect from the next song. 1080p videos always come first. TV and radio show uploads are never used, since they carry the station's logo.</p>
+          <label class="row"><input type="checkbox" id="set-live-first"> Prefer live sessions over music videos behind the lyrics</label>
+          <p class="muted small">Takes effect from the next song. 1080p videos always come first. Concerts and TV or radio show uploads are never used.</p>
         </div>
         <div class="settings-box">
           <h3>Phone remote</h3>

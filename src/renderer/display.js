@@ -94,11 +94,13 @@ function syncVideo(data) {
   if (video.readyState < 1) return;
   if (videoSelection?.matched) {
     const target = Number.isFinite(video.duration) && video.duration > 0 ? data.time % video.duration : data.time;
-    if (!video.seeking && now - lastSeek > 2000 && Math.abs(video.currentTime - target) > 1) {
+    const drift = target - video.currentTime;
+    if (!video.seeking && now - lastSeek > 2000 && Math.abs(drift) > 0.5) {
       lastSeek = now;
       video.currentTime = target;
     }
-    video.playbackRate = data.tempo;
+    // Small drift is absorbed by speeding up or slowing down up to 5%, so on-video lyrics stay with the audio without seek stutter.
+    video.playbackRate = Math.abs(drift) < 0.04 ? data.tempo : data.tempo * (1 + Math.max(-0.05, Math.min(0.05, drift * 0.5)));
   } else video.playbackRate = 1;
   if (data.paused || online.visible || document.hidden) video.pause();
   else if (video.paused) video.play().catch(() => {});

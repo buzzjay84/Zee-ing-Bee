@@ -1,5 +1,5 @@
 import { Player } from "./player.js";
-import { VideoPlayer } from "./video-player.js";
+import { VideoPlayer, addSyncPoint } from "./video-player.js";
 import { wireKaraokeSearch } from "./karaoke-search.js";
 import { syllableFill } from "./lyrics.js";
 import { createBluetoothRemote } from "./bluetooth-remote.js";
@@ -335,11 +335,12 @@ async function singNow(song, { fromHistory = false } = {}) {
     const isVideo = recorded || Boolean(noVocals);
     if (!isVideo) await ensurePlayer();
     const source = noVocals ?? (isVideo ? await window.zb.mediaUrl(song.path) : await window.zb.readFile(song.path));
+    const kar = noVocals ? await window.zb.readFile(song.path) : null;
     if (request !== playRequest) return;
     player.stop();
     player = isVideo ? videoPlayer : midiPlayer;
     enterStage(song);
-    await player.play(noVocals ? { ...song, noVocals: true } : song, source);
+    await player.play(noVocals ? { ...song, noVocals: true } : song, source, kar, syncPointsFor(song.path));
     player.setVolume(mix.volume);
     if (request !== playRequest) return;
     updateStageControls();
@@ -393,6 +394,10 @@ function stopSong() {
 function updateStageControls() {
   const isVideo = isRecordedVideo(player.song);
   $("btn-listen-instead").disabled = isVideo || !player.song || !musicVideoSaved;
+  const liveSong = Boolean(player.song && state.settings.liveSongs?.includes(player.song.path));
+  $("btn-live-video").disabled = !player.song || player.song.mediaKind === "video" || player.song.mediaKind === "music-video";
+  $("btn-live-video").classList.toggle("on", liveSong);
+  $("btn-live-video").setAttribute("aria-pressed", String(liveSong));
   const hasGuide = !isVideo && player.melodyChannel !== -1;
   for (const id of ["key-down", "key-up", "btn-guide", "btn-mixer"]) $(id).disabled = isVideo;
   $("btn-guide").disabled = !hasGuide;
@@ -403,7 +408,38 @@ function updateStageControls() {
   $("btn-guide").setAttribute("aria-pressed", String(hasGuide && player.guide));
   $("btn-guide").title = hasGuide ? "Play the vocal melody to help you follow the tune" : "This song has no separate MIDI melody guide";
   $("btn-pause").textContent = player.paused ? "▶" : "❚❚";
+  $("lyric-sync").hidden = !(player.song?.noVocals && player.lines.length);
+  const points = videoPlayer.anchors.length;
+  $("sync-now").textContent = points > 1 ? `Sync · ${points} points` : points ? `Sync ${signed(videoPlayer.anchors[0].at - videoPlayer.anchors[0].base)}` : "Sync";
 }
+const signed = (s) => `${s >= 0 ? "+" : ""}${s.toFixed(2)}s`;
+
+/** A song's saved sync points; a single number is the older one-shift format. */
+function syncPointsFor(path) {
+  const saved = state.settings.lyricSync?.[path] ?? state.settings.lyricOffsets?.[path];
+  return typeof saved === "number" ? [{ base: 0, at: saved }] : saved ?? [];
+}
+
+// Saved per song, so a music video only needs lining up once.
+function setSyncPoints(anchors) {
+  videoPlayer.setLyricSync(anchors.map((a) => ({ base: a.base, at: Math.round(a.at * 100) / 100 })));
+  state.settings.lyricSync = { ...state.settings.lyricSync, [player.song.path]: videoPlayer.anchors };
+  window.zb.setSettings({ lyricSync: state.settings.lyricSync });
+  slots.forEach((s) => (s.index = -2));
+  updateStageControls();
+}
+
+/** Pressed as a line starts being sung: that line (the nearest one on screen) becomes a sync point at now. */
+function syncLyricsNow() {
+  const t = player.time;
+  const lines = videoPlayer.lines;
+  if (!lines.length) return;
+  let nearest = 0;
+  lines.forEach((line, i) => { if (Math.abs(line.start - t) < Math.abs(lines[nearest].start - t)) nearest = i; });
+  setSyncPoints(addSyncPoint(videoPlayer.anchors, { base: videoPlayer.baseLines[nearest].start, at: t }));
+}
+/** ‹ and ›: every point moves together; with none yet, this starts a plain shift. */
+const nudgeLyrics = (seconds) => setSyncPoints(videoPlayer.anchors.length ? videoPlayer.anchors.map((a) => ({ ...a, at: a.at + seconds })) : [{ base: 0, at: seconds }]);
 
 // ---------- Lyrics on stage ----------
 
@@ -430,7 +466,7 @@ function fillSlot(slot, index) {
 }
 
 function renderLyrics(t) {
-  if (isRecordedVideo(player.song)) {
+  if (isRecordedVideo(player.song) && !player.lines.length) {
     slots.forEach((slot) => { slot.el.replaceChildren(); slot.spans = []; slot.index = -2; });
     return;
   }
@@ -492,9 +528,25 @@ function frame() {
     // The title card stays up through the intro and gives way to the lyrics at the count-in.
     if (t > Math.max(2, firstLine - 3)) $("title-card").classList.add("gone");
     const dur = player.duration;
-    $("progress-fill").style.width = dur ? `${Math.min((t / dur) * 100, 100)}%` : "0";
+    if (!seekBar.classList.contains("dragging")) showPosition(t, dur);
     publishDisplay();
   }
+}
+
+const seekBar = $("seek-bar");
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+function showPosition(t, dur) {
+  const pct = dur ? Math.min((t / dur) * 100, 100) : 0;
+  $("progress-fill").style.width = `${pct}%`;
+  $("progress-time").textContent = `${clock(t)} / ${clock(dur)}`;
+  seekBar.setAttribute("aria-valuenow", String(Math.round(pct)));
+  seekBar.setAttribute("aria-valuetext", `${clock(t)} of ${clock(dur)}`);
+}
+function seekTo(seconds) {
+  if (!player.duration) return;
+  player.seek(Math.max(0, Math.min(seconds, player.duration - 0.5)));
+  slots.forEach((s) => (s.index = -2)); // redraw the lyrics for the new spot
+  wakeStage();
 }
 
 let lastDisplayFrame = 0;
@@ -672,6 +724,20 @@ function wire() {
   $("btn-music-videos").onclick = showMusicLibrary;
   $("music-close").onclick = () => $("music-library").close();
   $("btn-listen-instead").onclick = () => prepareMusicPlayback(null, player.song?.path);
+  // Per song: this one plays its live session (e.g. Tower Sessions) even though it has a music video.
+  $("btn-live-video").onclick = () => {
+    if (!player.song) return;
+    const path = player.song.path;
+    const list = state.settings.liveSongs ?? [];
+    state.settings.liveSongs = list.includes(path) ? list.filter((p) => p !== path) : [...list, path];
+    window.zb.setSettings({ liveSongs: state.settings.liveSongs });
+    updateStageControls();
+    const which = state.settings.liveSongs.includes(path) ? "live video" : "music video";
+    // The display picks its video afresh when the playback id changes. A no-vocals song's sound comes
+    // from its saved video, so its picture can't change mid-song.
+    if (player.song.noVocals) toast(`This song will use its ${which} from the next time it plays.`);
+    else { playbackId++; toast(`Switching to the ${which}…`); }
+  };
   $("btn-open-assets").onclick = () => window.zb.openDownloadedAssets().catch((error) => toast(error.message, 5000));
   wireKaraokeSearch({ applyLibrary, singNow, reserve });
   window.zb.onVideoStatus(({ songPath, state: status }) => {
@@ -819,6 +885,10 @@ function wire() {
   // Stage controls
   $("key-down").onclick = () => (player.setKey(player.key - 1), updateStageControls());
   $("key-up").onclick = () => (player.setKey(player.key + 1), updateStageControls());
+  $("sync-earlier").onclick = () => nudgeLyrics(-0.25);
+  $("sync-later").onclick = () => nudgeLyrics(0.25);
+  $("sync-now").onclick = syncLyricsNow;
+  $("sync-now").oncontextmenu = (e) => { e.preventDefault(); if (confirm("Clear this song's sync points?")) setSyncPoints([]); };
   $("tempo-down").onclick = () => (player.setTempo(player.tempo - 0.05), updateStageControls());
   $("tempo-up").onclick = () => (player.setTempo(player.tempo + 0.05), updateStageControls());
   $("btn-guide").onclick = () => {
@@ -830,6 +900,28 @@ function wire() {
     pushRemoteState();
   };
   $("btn-pause").onclick = () => (player.togglePause(), updateStageControls(), pushRemoteState());
+  // Seek bar: the line follows the finger while dragging; the song jumps once on release (a MIDI seek per move would stutter).
+  const seekFraction = (e) => { const r = seekBar.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
+  seekBar.onpointerdown = (e) => {
+    if (!player.song || !player.duration) return;
+    seekBar.setPointerCapture(e.pointerId);
+    seekBar.classList.add("dragging");
+    showPosition(seekFraction(e) * player.duration, player.duration);
+  };
+  seekBar.onpointermove = (e) => { if (seekBar.classList.contains("dragging")) showPosition(seekFraction(e) * player.duration, player.duration); };
+  seekBar.onpointerup = (e) => {
+    if (!seekBar.classList.contains("dragging")) return;
+    seekBar.classList.remove("dragging");
+    seekTo(seekFraction(e) * player.duration);
+  };
+  seekBar.onpointercancel = () => seekBar.classList.remove("dragging");
+  seekBar.onkeydown = (e) => {
+    const step = { ArrowLeft: -5, ArrowRight: 5, Home: -Infinity, End: Infinity }[e.key];
+    if (step === undefined || !player.song) return;
+    e.preventDefault();
+    e.stopPropagation(); // arrows here move the song, not the keypad shortcuts
+    seekTo(player.time + step);
+  };
   $("btn-skip").onclick = () => player.song?.mediaKind === "music-video" ? playNextMusic() : playNext();
   $("btn-stop").onclick = () => stopSong();
   $("btn-mixer").onclick = () => ($("mixer").hidden = !$("mixer").hidden);
