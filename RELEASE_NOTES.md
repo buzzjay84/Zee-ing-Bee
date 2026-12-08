@@ -3,8 +3,7 @@
 ## Downloads
 
 - **Windows:** x64 `.exe` installer.
-- **macOS — Apple Silicon:** arm64 `.dmg` for M-series Macs.
-- **macOS — Intel:** x64 `.dmg` for Intel Macs.
+- **macOS:** x64 `.dmg`. It runs on Intel Macs, and on M-series Macs through Rosetta (macOS offers to install Rosetta the first time).
 - SHA-256 checksum files are included alongside the installers.
 - **Android phone:** `Zee-ing-Bee-Mobile-v1.1.0.apk` on this release.
 - **Android TV:** `Zee-ing-Bee-TV-v1.1.0.apk` on this release. Sideload it on the TV (allow "install unknown apps").

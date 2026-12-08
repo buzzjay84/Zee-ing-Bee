@@ -53,10 +53,8 @@ jobs:
             runner: windows-latest
             target: win
             arch: x64
-          - platform: macOS
-            runner: macos-15
-            target: mac
-            arch: arm64
+          # Apple Silicon (macos-15, arm64) is left out: its runner queue held up v1.1.0, and
+          # M-series Macs run the x64 build through Rosetta. Add it back here to ship arm64 again.
           - platform: macOS
             runner: macos-15-intel
             target: mac
