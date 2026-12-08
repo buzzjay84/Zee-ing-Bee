@@ -251,4 +251,35 @@ function createVideoCache(root, options = {}) {
 // Shared with main.js: whether a saved entry is done upgrading (hit the target, or capped below it).
 const atTargetQuality = (entry) => entry?.quality === VIDEO_QUALITY || Boolean(entry?.qualityCapped);
 
-module.exports = { VIDEO_QUALITY, atTargetQuality, createVideoCache, ensureDownloader, probeOnlineHeight, validVideo, hasAudioTrack, cancelVideoDownloads };
+const noVocalsFile = (file) => file.replace(/\.mp4$/i, ".novocals.mp4");
+// Lead vocals sit in the centre of a stereo mix: left minus right cancels them, and the
+// low end is added back from the original so the bass and kick survive the cancel.
+// shortcut: centre-cancel leaves reverb and backing vocals faintly audible; an AI stem separator would be cleaner.
+const NO_VOCALS_FILTER = "[0:a]asplit[a][b];[a]pan=stereo|c0=c0-c1|c1=c1-c0[side];[b]lowpass=f=150[low];[side][low]amix=inputs=2:normalize=0[out]";
+
+/** The no-vocals copy's path if it exists and is newer than its source (a re-download in HD makes it stale), else null. */
+function noVocalsReady(file) {
+  const target = noVocalsFile(file);
+  try { return validVideo(target) && hasAudioTrack(target) && fs.statSync(target).mtimeMs >= fs.statSync(file).mtimeMs ? target : null; } catch { return null; }
+}
+
+/** Saves `<id>.novocals.mp4` beside a saved music video: same picture, vocals removed. Resolves with its path. */
+function makeNoVocals(file, ffmpeg = bundledFfmpeg()) {
+  const target = noVocalsFile(file);
+  if (noVocalsReady(file)) return Promise.resolve(target);
+  if (!ffmpeg) return Promise.reject(new Error("ffmpeg is unavailable"));
+  const temp = target.replace(/\.mp4$/i, ".part.mp4");
+  return new Promise((resolve, reject) => {
+    const child = spawn(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", "-i", file, "-filter_complex", NO_VOCALS_FILTER, "-map", "0:v:0", "-map", "[out]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", temp], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    let errorText = "";
+    child.stderr.on("data", (chunk) => { errorText = (errorText + chunk).slice(-2000); });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0 && validVideo(temp) && hasAudioTrack(temp)) { fs.renameSync(temp, target); resolve(target); return; }
+      try { fs.unlinkSync(temp); } catch {}
+      reject(new Error(errorText.trim() || `Vocal removal failed (${code})`));
+    });
+  });
+}
+
+module.exports = { VIDEO_QUALITY, atTargetQuality, createVideoCache, ensureDownloader, probeOnlineHeight, validVideo, hasAudioTrack, cancelVideoDownloads, makeNoVocals, noVocalsFile, noVocalsReady };

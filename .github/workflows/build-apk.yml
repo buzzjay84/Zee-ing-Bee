@@ -75,8 +75,10 @@ jobs:
             echo "::error::The ANDROID_DEBUG_KEYSTORE secret is missing; this APK could not update an installed app."
             exit 1
           fi
-          mkdir -p ~/.android
-          echo "$ANDROID_DEBUG_KEYSTORE" | base64 -d > ~/.android/debug.keystore
+          # Handed to Gradle by path (app/build.gradle reads ZB_KEYSTORE): AGP ignored ~/.android
+          # here, and every release up to v1.0.11 came out signed with a fresh random key.
+          echo "$ANDROID_DEBUG_KEYSTORE" | base64 -d > "$RUNNER_TEMP/zb.keystore"
+          echo "ZB_KEYSTORE=$RUNNER_TEMP/zb.keystore" >> "$GITHUB_ENV"
 
       # Builds both flavors: phone (the original app) and tv (Android TV, songs from Google Drive).
       - name: Build the debug APKs
@@ -84,6 +86,17 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug
+
+      # Fails the build rather than ship an APK that can't update the installed app.
+      - name: Check the APKs are signed with the fixed key
+        run: |
+          KEY=$(keytool -list -v -keystore "$ZB_KEYSTORE" -storepass android -alias androiddebugkey | grep -m1 "SHA256:" | sed 's/.*SHA256: //; s/://g' | tr 'A-F' 'a-f')
+          echo "Fixed key: $KEY"
+          for apk in mobile-app/android/app/build/outputs/apk/*/debug/*.apk; do
+            CERT=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | grep -m1 "SHA-256 digest" | sed 's/.*: //')
+            echo "$apk: $CERT"
+            if [ -z "$KEY" ] || [ "$CERT" != "$KEY" ]; then echo "::error::$apk is not signed with the fixed key"; exit 1; fi
+          done
 
       - uses: actions/upload-artifact@v4
         with:

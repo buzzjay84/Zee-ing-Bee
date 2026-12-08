@@ -182,6 +182,8 @@ export function createPackStore(baseUrl = window.ZBPacks.PACKS_URL, driveIndexId
     if (!driveIndexId) return `${baseUrl}/${name}`;
     // Read once per launch, so a pack added to the Drive folder arrives on the next start.
     driveIndex ??= JSON.parse(await (await downloadPack(driveUrl(driveIndexId), () => {})).text());
+    // Files not uploaded to Drive (the background videos) still come from the GitHub release.
+    if (!Object.hasOwn(driveIndex ?? {}, name)) return `${baseUrl}/${name}`;
     return driveFileUrl(driveIndex, name);
   }
 

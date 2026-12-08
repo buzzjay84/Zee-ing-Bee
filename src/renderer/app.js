@@ -32,7 +32,8 @@ let musicVideoSaved = false;
 let mix = withDefaults({});
 let queueRestored = false;
 const mixViews = [];
-const isRecordedVideo = (song) => song?.mediaKind === "video" || song?.mediaKind === "music-video";
+// noVocals: a karaoke song playing its saved music video with the vocals removed, instead of the MIDI band.
+const isRecordedVideo = (song) => song?.mediaKind === "video" || song?.mediaKind === "music-video" || Boolean(song?.noVocals);
 
 // ---------- Library ----------
 
@@ -329,14 +330,16 @@ async function singNow(song, { fromHistory = false } = {}) {
   if (!fromHistory && player.song && player.song !== song && player.song.mediaKind !== "music-video") state.played.push(player.song);
   try {
     await window.zb.openDisplay();
-    const isVideo = isRecordedVideo(song);
+    const recorded = song.mediaKind === "video" || song.mediaKind === "music-video";
+    const noVocals = recorded ? null : await window.zb.noVocalsUrl(song.path);
+    const isVideo = recorded || Boolean(noVocals);
     if (!isVideo) await ensurePlayer();
-    const source = isVideo ? await window.zb.mediaUrl(song.path) : await window.zb.readFile(song.path);
+    const source = noVocals ?? (isVideo ? await window.zb.mediaUrl(song.path) : await window.zb.readFile(song.path));
     if (request !== playRequest) return;
     player.stop();
     player = isVideo ? videoPlayer : midiPlayer;
     enterStage(song);
-    await player.play(song, source);
+    await player.play(noVocals ? { ...song, noVocals: true } : song, source);
     player.setVolume(mix.volume);
     if (request !== playRequest) return;
     updateStageControls();
@@ -438,6 +441,11 @@ function renderLyrics(t) {
     slots.forEach((s) => (s.index = -1));
     return;
   }
+  // Through a long intro only the title card shows; the first lyrics arrive with the count-in.
+  if (t < lines[0].start - 3) {
+    slots.forEach((slot) => { if (slot.index !== -1) { slot.el.replaceChildren(); slot.spans = []; slot.index = -1; } });
+    return;
+  }
   let cur = 0;
   while (cur + 1 < lines.length && lines[cur + 1].start <= t) cur++;
 
@@ -481,8 +489,8 @@ function frame() {
     renderLyrics(t);
     countIn(t);
     const firstLine = player.lines[0]?.start ?? 4;
-    // The title card stays up through the intro and fades 2 seconds before the singing starts.
-    if (t > Math.max(2, firstLine - 2)) $("title-card").classList.add("gone");
+    // The title card stays up through the intro and gives way to the lyrics at the count-in.
+    if (t > Math.max(2, firstLine - 3)) $("title-card").classList.add("gone");
     const dur = player.duration;
     $("progress-fill").style.width = dur ? `${Math.min((t / dur) * 100, 100)}%` : "0";
     publishDisplay();
@@ -696,6 +704,7 @@ function wire() {
   window.zb.onSongPackStatus?.(showPackStatus);
   window.zb.getSongPackStatus?.().then(showPackStatus).catch(() => {});
   window.zb.onLibraryChanged?.(applyLibrary);
+  window.zb.onDisplayClosed?.(() => { if (document.body.classList.contains("playing")) leaveStage(); });
   window.zb.onRemoteAction?.(applyRemoteAction);
   function renderRemoteStatus(clientCount) {
     $("remote-status").textContent = clientCount > 0 ? `✓ ${clientCount} phone${clientCount === 1 ? "" : "s"} connected` : "Waiting for a phone to connect…";

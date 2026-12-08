@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld("zb", {
     return () => ipcRenderer.removeListener("karaoke:status", listener);
   },
   resolveVideo: (songPath) => ipcRenderer.invoke("video:resolve", songPath),
+  noVocalsUrl: (songPath) => ipcRenderer.invoke("video:noVocals", songPath),
   searchOnlineVideo: (songPath) => ipcRenderer.invoke("video:searchOnline", songPath),
   saveVideo: (songPath, videoId) => ipcRenderer.invoke("video:save", songPath, videoId),
   onVideoStatus: (callback) => {
@@ -24,6 +25,11 @@ contextBridge.exposeInMainWorld("zb", {
   openDisplay: () => ipcRenderer.invoke("display:open"),
   sendDisplayFrame: (data) => ipcRenderer.send("display:frame", data),
   hideDisplay: () => ipcRenderer.send("display:hide"),
+  onDisplayClosed: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on("display:closed", listener);
+    return () => ipcRenderer.removeListener("display:closed", listener);
+  },
   onDisplayFrame: (callback) => {
     const listener = (_event, data) => callback(data);
     ipcRenderer.on("display:frame", listener);

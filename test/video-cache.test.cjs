@@ -165,3 +165,25 @@ test("a video capped below the HD target is recorded honestly and not retried fo
   await cache.save(song, candidate);
   assert.equal(downloads, 1);
 });
+
+test("makeNoVocals cancels a centred voice and keeps the picture", async () => {
+  const { execFileSync, spawnSync } = require("node:child_process");
+  const { makeNoVocals, noVocalsFile, noVocalsReady } = require("../src/main/video-cache");
+  const ffmpeg = require("ffmpeg-static");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zb-novocals-"));
+  const file = path.join(dir, "abcdefghijk.mp4");
+  // A 1 kHz "voice" identical in both channels: centre-cancel must remove it.
+  execFileSync(ffmpeg, ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:duration=1", "-f", "lavfi", "-i", "sine=frequency=1000:duration=1", "-filter_complex", "[1:a]pan=stereo|c0=c0|c1=c0[a]", "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-c:a", "aac", "-shortest", file]);
+  const out = await makeNoVocals(file);
+  assert.equal(out, noVocalsFile(file));
+  assert.ok(validVideo(out) && hasAudioTrack(out));
+  const report = spawnSync(ffmpeg, ["-hide_banner", "-i", out, "-af", "volumedetect", "-f", "null", "-"], { encoding: "utf8" }).stderr;
+  const peak = Number(/max_volume: (-?[\d.]+|-inf) dB/.exec(report)?.[1] ?? -Infinity);
+  assert.ok(!(peak > -30), `voice should be cancelled, peak was ${peak} dB`);
+  assert.equal(noVocalsReady(file), out);
+  // A re-download (e.g. in HD) makes the copy stale, so it gets remade.
+  const later = new Date(Date.now() + 60000);
+  fs.utimesSync(file, later, later);
+  assert.equal(noVocalsReady(file), null);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

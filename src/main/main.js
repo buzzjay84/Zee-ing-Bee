@@ -7,7 +7,7 @@ const { prepareBundledSongs } = require("./bundled-songs");
 const { buildSongbookHtml } = require("./songbook");
 const { indexVideos, matchVideo } = require("./videos");
 const { createOnlineSearch, preferHD, looksWatermarked } = require("./online-videos");
-const { atTargetQuality, createVideoCache, cancelVideoDownloads, ensureDownloader, probeOnlineHeight } = require("./video-cache");
+const { atTargetQuality, createVideoCache, cancelVideoDownloads, ensureDownloader, probeOnlineHeight, makeNoVocals, noVocalsReady } = require("./video-cache");
 const { validateQuery, searchKaraoke } = require("./karaoke");
 const { mediaResponse } = require("./media-response");
 const { createAssetExporter } = require("./asset-exports");
@@ -52,6 +52,15 @@ function blockSmokeNetwork(session) {
   if (process.env.ZB_SMOKE_OFFLINE) session.webRequest.onBeforeRequest({ urls: ["https://*/*", "http://*/*"] }, (_details, callback) => callback({ cancel: true }));
 }
 if (process.env.ZB_SMOKE_OFFLINE) globalThis.fetch = async () => { throw new Error("Offline smoke test: network disabled"); };
+
+// One vocal removal at a time, so a burst of saves never runs several ffmpegs at once.
+let noVocalsQueue = Promise.resolve();
+const noVocalsQueued = new Set();
+function queueNoVocals(file) {
+  if (!file || noVocalsQueued.has(file) || noVocalsReady(file)) return;
+  noVocalsQueued.add(file);
+  noVocalsQueue = noVocalsQueue.then(() => makeNoVocals(file)).catch((error) => console.warn("Vocal removal failed:", error.message)).finally(() => noVocalsQueued.delete(file));
+}
 
 function videoUrl(file) {
   if (videoFileIds.has(file)) return `app://video/${videoFileIds.get(file)}`;
@@ -101,7 +110,11 @@ function openDisplay() {
   });
   displayWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   displayWindow.loadURL("app://bundle/src/renderer/display.html");
-  displayWindow.on("closed", () => { displayWindow = null; });
+  displayWindow.on("closed", () => {
+    displayWindow = null;
+    // The display is muted; the sound plays in the dashboard, so closing the picture must stop it too.
+    if (win && !win.isDestroyed()) { win.webContents.send("display:closed"); win.show(); win.focus(); }
+  });
 }
 
 // The smoke test gets its own empty library so it never touches the singer's.
@@ -142,7 +155,7 @@ async function loadLibrary() {
   searchOnlineVideos = createOnlineSearch(path.join(app.getPath("userData"), "music-video-cache.json"), { probeHeight });
   const exportsRoot = app.isPackaged ? path.join(app.getPath("documents"), "Zee-ing Bee", "assets", "downloads") : path.join(appRoot, "src", "assets", "downloads");
   assetExporter = createAssetExporter(exportsRoot);
-  savedVideos = createVideoCache(path.join(app.getPath("userData"), "music-videos"), { withAudio: true, onSaved: (entry, song) => assetExporter.exportFile(entry, song, "music-videos") });
+  savedVideos = createVideoCache(path.join(app.getPath("userData"), "music-videos"), { withAudio: true, onSaved: (entry, song) => { if (entry.hasAudio) queueNoVocals(entry.path); return assetExporter.exportFile(entry, song, "music-videos"); } });
   karaokeVideos = createVideoCache(path.join(app.getPath("userData"), "karaoke-videos"), { withAudio: true, policy: "karaoke-v1", onSaved: (entry, song) => assetExporter.exportFile(entry, song, "karaoke-videos") });
   // The bundled folder can move between installs, so match it by flag, not path.
   lib.folders = [...lib.folders.filter((f) => !f.builtIn), ...await songPackFolders()];
@@ -408,6 +421,17 @@ function registerIpc() {
     const items = preferHD(await searchOnlineVideos(song, { refresh: true }), { liveFirst: Boolean(lib.settings.liveFirst) });
     notify(cached && (!items.length || items[0].id === cached.id) ? "saved" : items.length ? "loading" : "background");
     return items;
+  });
+  // A karaoke song with a saved no-vocals music video plays that instead of the MIDI band.
+  ipcMain.handle("video:noVocals", (event, songPath) => {
+    if (event.sender !== win.webContents) return null;
+    const song = lib.songs.find((s) => s.path === songPath && s.mediaKind !== "video");
+    const saved = song && savedVideos.get(song);
+    if (!saved?.hasAudio || looksWatermarked(saved.title)) return null;
+    const file = noVocalsReady(saved.path);
+    if (file) return videoUrl(file);
+    queueNoVocals(saved.path); // Saved before this feature, or just upgraded to HD: ready from the song's next play.
+    return null;
   });
   ipcMain.handle("video:resolve", (_event, songPath) => {
     const song = lib.songs.find((s) => s.path === songPath);
