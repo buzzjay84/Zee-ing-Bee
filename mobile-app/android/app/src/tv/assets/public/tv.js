@@ -5,5 +5,5 @@
 // manifest.json and backgrounds.json are the same files as on the GitHub "songs" release.
 // To add songs later, upload the pack and edit drive-index.json and manifest.json in place
 // (Drive keeps a file's ID when you replace its content), so the TV app needs no rebuild.
-// Left empty, the TV downloads from the GitHub "songs" release like the phone does.
-window.ZB_TV = { driveIndexId: "" };
+// The "ZeengingBee Songs" Drive folder. Left empty, the TV downloads from the GitHub "songs" release like the phone does.
+window.ZB_TV = { driveIndexId: "1YflqXMRqbxqbS4hG9V5cNlcCQ0RZCBKT" };
